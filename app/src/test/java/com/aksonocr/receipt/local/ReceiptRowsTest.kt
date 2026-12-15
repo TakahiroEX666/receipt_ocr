@@ -66,6 +66,69 @@ class ReceiptRowsTest {
     }
 
     @Test
+    fun `a 7-eleven receipt with a quantity column and discounts parses`() {
+        val lines = listOf(
+            line("CP ALL,7-Eleven เพชรเกษม 110 แยก (04498)", 10, 10, 380, 30),
+            line("TAX#0107542000011 (VAT Included)", 10, 40, 300, 60),
+            line("Vat Code 04390 P08#E03026000203987", 10, 70, 300, 90),
+            line("ใบเสร็จรับเงิน/ใบกำกับภาษีอย่างย่อ", 10, 100, 300, 120),
+            line("1  น้ำแข็งยูนิค", 10, 140, 200, 160),
+            line("12.00", 320, 140, 380, 160),
+            line("2  เจเล่บิวตี้ ลิ้นจี่ชั้นพ  @15.00", 10, 180, 300, 200),
+            line("30.00", 320, 180, 380, 200),
+            line("1  โค้ก 1 ลิตร", 10, 220, 200, 240),
+            line("28.00", 320, 220, 380, 240),
+            line("ยอดรวม", 10, 260, 100, 280),
+            line("70.00", 320, 260, 380, 280),
+            line("1  ส่วนลดโค้ก แฟนต้า สไปรท์", 10, 300, 280, 320),
+            line("3.00", 320, 300, 380, 320),
+            line("1  ส่วนลดเจเล่บิวตี้ ต.", 10, 340, 240, 360),
+            line("8.00", 320, 340, 380, 360),
+            line("ยอดสุทธิ  4 ชิ้น", 10, 380, 220, 400),
+            line("59.00", 320, 380, 380, 400),
+            line("พร้อมเพย์", 10, 420, 140, 440),
+            line("59.00", 320, 420, 380, 440),
+            line("TID#2026111000000005467653604", 10, 460, 380, 480),
+            line("R#0001942898P2 :7835740  10/11/69 21:05", 10, 500, 380, 520),
+            line("บิลนี้ประหยัด 11.00", 10, 540, 300, 560),
+        )
+        val receipt = ReceiptRows.parse(lines)
+
+        assertEquals("CP ALL,7-Eleven เพชรเกษม 110 แยก (04498)", receipt.merchant)
+        assertEquals("2026-11-10", receipt.date)
+        assertEquals("21:05", receipt.time)
+        assertEquals("0107542000011", receipt.taxId)
+        assertEquals(3, receipt.items.size)
+        assertEquals("น้ำแข็งยูนิค", receipt.items[0].name)
+        assertEquals(1.0, receipt.items[0].qty!!, 0.001)
+        assertEquals(12.0, receipt.items[0].amount, 0.001)
+        assertEquals("เจเล่บิวตี้ ลิ้นจี่ชั้นพ", receipt.items[1].name)
+        assertEquals(2.0, receipt.items[1].qty!!, 0.001)
+        assertEquals(15.0, receipt.items[1].unitPrice!!, 0.001)
+        assertEquals(30.0, receipt.items[1].amount, 0.001)
+        assertEquals("โค้ก 1 ลิตร", receipt.items[2].name)
+        assertEquals(28.0, receipt.items[2].amount, 0.001)
+        assertEquals(70.0, receipt.subtotal!!, 0.001)
+        assertEquals(11.0, receipt.discount!!, 0.001)
+        assertEquals(59.0, receipt.total!!, 0.001)
+    }
+
+    @Test
+    fun `savings and payment channels never become items`() {
+        val lines = listOf(
+            line("ร้านทดสอบ", 10, 10, 200, 30),
+            line("ข้าวผัด", 10, 100, 100, 120),
+            line("50.00", 300, 100, 360, 120),
+            line("บิลนี้ประหยัด 11.00", 10, 140, 200, 160),
+            line("พร้อมเพย์", 10, 180, 100, 200),
+            line("50.00", 300, 180, 360, 200),
+        )
+        val receipt = ReceiptRows.parse(lines)
+        assertEquals(1, receipt.items.size)
+        assertEquals("ข้าวผัด", receipt.items.single().name)
+    }
+
+    @Test
     fun `payment rows are not items`() {
         val lines = listOf(
             line("ร้านทดสอบ", 10, 10, 200, 30),

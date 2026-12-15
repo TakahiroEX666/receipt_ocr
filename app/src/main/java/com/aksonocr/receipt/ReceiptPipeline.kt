@@ -12,6 +12,8 @@ import com.aksonocr.receipt.ai.UrlConnectionTransport
 import com.aksonocr.receipt.capture.Bitmaps
 import com.aksonocr.receipt.model.Receipt
 import com.aksonocr.receipt.model.ReceiptValidator
+import com.aksonocr.receipt.model.ReceiptVerifier
+import com.aksonocr.receipt.model.VerificationReport
 import com.aksonocr.receipt.model.ValidationResult
 
 data class PipelineResult(
@@ -36,12 +38,28 @@ class ReceiptPipeline(private val app: ReceiptApp) {
         if (settings.aiAllowed(key.isNotEmpty())) {
             val jpeg = Base64.encodeToString(Bitmaps.encodeJpeg(crop), Base64.NO_WRAP)
             when (val outcome = clientFor(settings.kind).extract(jpeg, settings, key)) {
-                is AiOutcome.Success -> return PipelineResult(
-                    receipt = outcome.receipt,
-                    validation = ReceiptValidator.validate(outcome.receipt),
-                    source = Receipt.SOURCE_AI,
-                    note = null,
-                )
+                is AiOutcome.Success -> {
+                    // The AI answer is not taken on faith: every item it reports must exist on a
+                    // printed line of the crop. The local models read the same crop for that.
+                    val verification = verifyLocally(crop, outcome.receipt)
+                    val validation = ReceiptValidator.validate(outcome.receipt, verification)
+                    val note = when {
+                        verification == null -> "ตรวจทานกับ OCR ในเครื่องไม่ได้ (ข้าม)"
+                        !verification.available -> "ไม่พบข้อความ OCR ให้ตรวจทาน (ข้าม)"
+                        else -> String.format(
+                            java.util.Locale.US,
+                            "ตรวจกับ OCR ในเครื่อง: %d/%d รายการ",
+                            verification.verifiedItems.size,
+                            verification.total,
+                        )
+                    }
+                    return PipelineResult(
+                        receipt = outcome.receipt,
+                        validation = validation,
+                        source = Receipt.SOURCE_AI,
+                        note = note,
+                    )
+                }
                 is AiOutcome.Failure -> note = outcome.message
             }
         } else {
@@ -54,6 +72,13 @@ class ReceiptPipeline(private val app: ReceiptApp) {
             source = Receipt.SOURCE_LOCAL,
             note = note,
         )
+    }
+
+    private fun verifyLocally(crop: Bitmap, receipt: Receipt): VerificationReport? = try {
+        val lines = app.localOcr().read(crop)
+        ReceiptVerifier.verify(receipt, lines)
+    } catch (error: Exception) {
+        null
     }
 
     private fun clientFor(kind: AiKind): ReceiptAiClient = when (kind) {

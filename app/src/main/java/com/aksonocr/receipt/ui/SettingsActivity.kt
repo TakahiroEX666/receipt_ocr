@@ -34,6 +34,7 @@ class SettingsActivity : ComponentActivity() {
     private lateinit var keyField: EditText
     private lateinit var offlineSwitch: CheckBox
     private lateinit var consentSwitch: CheckBox
+    private lateinit var autoCaptureSwitch: CheckBox
     private lateinit var keyStatus: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -74,6 +75,12 @@ class SettingsActivity : ComponentActivity() {
             isChecked = settings.offlineOnly
         }
         content.addView(offlineSwitch)
+
+        autoCaptureSwitch = CheckBox(this).apply {
+            text = "ถ่ายอัตโนมัติเมื่อพร้อม (3 วินาที)"
+            isChecked = settings.autoCaptureSeconds > 0
+        }
+        content.addView(autoCaptureSwitch)
 
         consentSwitch = CheckBox(this).apply {
             text = "ยินยอมให้ส่งภาพ crop ไปยังผู้ให้บริการ AI ที่เลือกไว้"
@@ -174,6 +181,7 @@ class SettingsActivity : ComponentActivity() {
                 model = model.ifEmpty { AiPresets.GEMINI.defaultModel },
                 offlineOnly = offlineOnly,
                 consentGiven = consent,
+                autoCaptureSeconds = if (autoCaptureSwitch.isChecked) 3 else 0,
             ),
         )
         Toast.makeText(this, "บันทึกแล้ว", Toast.LENGTH_SHORT).show()

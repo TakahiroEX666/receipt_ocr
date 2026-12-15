@@ -52,7 +52,12 @@ data class AiSettings(
     val model: String = AiPresets.GEMINI.defaultModel,
     val offlineOnly: Boolean = true,
     val consentGiven: Boolean = false,
+    /** 0 disables auto capture; otherwise the gate must hold this long before the shutter fires. */
+    val autoCaptureSeconds: Int = 3,
 ) {
+    val autoCaptureMillis: Long
+        get() = if (autoCaptureSeconds <= 0) 0L else autoCaptureSeconds * 1000L
+
     val kind: AiKind get() = AiPresets.byId(presetId).kind
 
     val configured: Boolean

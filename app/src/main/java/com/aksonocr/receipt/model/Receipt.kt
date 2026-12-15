@@ -6,8 +6,12 @@ import kotlinx.serialization.Serializable
 data class ReceiptItem(
     val name: String,
     val qty: Double? = null,
+    /** Weight or pack unit printed with the quantity: "กก", "ชิ้น". */
+    val unit: String? = null,
     val unitPrice: Double? = null,
     val amount: Double,
+    /** The printed line the item was read from — the evidence used to verify an AI answer. */
+    val sourceLine: String? = null,
 )
 
 @Serializable
@@ -26,6 +30,8 @@ data class Receipt(
     val paymentMethod: String? = null,
     val source: String = SOURCE_UNKNOWN,
     val rawText: String? = null,
+    /** Printed rows whose meaning could not be settled — the gate keeps these a draft. */
+    val ambiguousLines: List<String> = emptyList(),
 ) {
     companion object {
         const val DEFAULT_CURRENCY = "THB"

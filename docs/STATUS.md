@@ -40,6 +40,7 @@ app/src/main/java/com/aksonocr/receipt/
     LocalReceiptOcr.kt   det.onnx + rec.onnx → lines
     ReceiptRows.kt       รวมบรรทัดเป็น row → merchant/items/subtotal/vat/total/date/taxId (pure)
   core/                  ก็อปจาก scan_ocr_akson-main (มี comment marker "copied from ...")
+    capture/AutoCaptureTimer.kt  นับถอยหลัง 3 วิ (pure, inject clock) → State(ready, remaining, progress, triggered)
   ReceiptApp.kt          Application (settingsStore, keyStore, localOcr() cache)
   ReceiptPipeline.kt     AI ก่อน → fallback local → validator ทั้งสองทาง
   ui/
@@ -61,10 +62,93 @@ app/src/main/java/com/aksonocr/receipt/
 | glare | ≥250 ≥ **12%** ของกระดาษ | แสงวาวลบตัวอักษร |
 | shadow | ≤40 ≥ **35%** ของกระดาษ | เงาทำให้อ่านไม่ออก |
 | edge cut | ขอบ ≤ **2%** ของด้านสั้น | ต้องเห็นขอบครบ (ใช้ทำ warp) |
+| auto capture | gate ต้อง "ผ่านต่อเนื่อง" **3 วินาที** (`AutoCaptureTimer.DEFAULT_HOLD_MILLIS`) — ตั้งปิดได้ในหน้า Settings (`autoCaptureSeconds = 0`) | ถือนิ่งไม่ไหว · แต่ **เฟรมเดียวไม่พอ** (กันมือ/เงาผ่าน) |
 | AI timeout | **20s** + retry 1 ครั้ง (429/5xx/network) | — |
 | ยอดเงิน | เผื่อ **±1.00 บาท** | VAT เพิ่ม/รวมในยอด · ปัดเศษ |
 | qty×unit | เผื่อ **±1.00** | — |
 | offline default | `DEFAULT_OFFLINE_ONLY = true` | ห้ามส่งภาพออกถ้าผู้ใช้ไม่เปิด |
+
+## 3.5 ตระกูลใบเสร็จที่รองรับ (จาก `/receipt` ตัวอย่าง 14 ใบ — 2026-12)
+
+**หลัก: 7-Eleven / CP All** (ใบเสร็จที่ใช้ประจำ) — รูปแบบที่ต้องรองรับ (มีเทสต์ใน `ReceiptRowsTest`):
+
+```
+CP ALL,7-Eleven เพชรเกษม 110 แยก (04498)   <- merchant
+TAX#0107542000011 (VAT Included)           <- taxId 13 หลัก + VAT รวมในราคา
+Vat Code 04390 P08#E03026000203987
+1  น้ำแข็งยูนิค                    12.00    <- คอลัมน์จำนวนนำหน้า + ชื่อ + ราคาท้ายบรรทัด
+2  เจเล่บิวตี้ ลิ้นจี่ชั้นพ  @15.00   30.00    <- @unitPrice กลางบรรทัด (qty x unit = amount)
+ยอดรวม                           70.00    <- subtotal
+1  ส่วนลดโค้ก แฟนต้า สไปรท์          3.00    <- ส่วนลด (มีเลขจำนวนนำหน้า) → บวกสะสม
+1  ส่วนลดเจเล่บิวตี้ ต.               8.00
+ยอดสุทธิ  4 ชิ้น            59.00    <- total (ตัวเลข "4 ชิ้น" กลางบรรทัดไม่ใช่ยอด)
+พร้อมเพย์                      59.00    <- ช่องทางจ่าย (ไม่ใช่ item)
+TID#2026111000000005467653604              <- transaction id (ไม่ใช่ taxId)
+R#0001942898P2 :7835740  10/11/69 21:05    <- วันที่/time (พ.ศ. 2 หลัก)
+บิลนี้ประหยัด 11.00                        <- savings line (ไม่ใช่ยอด)
+```
+
+กติกาที่ encode แล้ว:
+- `SAVINGS_MARKERS` (ประหยัด/savings) → ไม่เป็น item ไม่เป็น total
+- `ยอดรวม` = subtotal · `ยอดสุทธิ` / `รวมทั้งหมด` / `ยอดชำระ` = total
+- ส่วนลด/ค่าบริการ **บวกสะสม** (มีหลายบรรทัด)
+- `@15.00` = unitPrice · เลขซ้ายสุด = qty · `2 x 45.00` = qty/unit
+- ราคาแบบไม่มีทศนิยมรองรับเมื่อมี `฿` (`฿49`)
+- taxId ต้องมีคำว่า TAX/ภาษี นำหน้า (กัน TID# ยาว ๆ ถูกตีเป็น taxId)
+- เวลาต้องมี `:` (`12.00` คือเงิน ไม่ใช่ 12:00)
+- ปี 2 หลัก: ≥ 50 = พ.ศ. (69 → 2026) · < 50 = ค.ศ. (26 → 2026)
+
+**ยังไม่รองรับ (คุยทีหลัง)**: ใบเสร็จเฉพาะร้าน เช่น "ของกอดอร่อยเหาะ"
+(ชื่อสินค้าบรรทัดหนึ่ง ราคา ฿49 ท้ายบรรทัด + "1 x ฿49" บรรทัดล่าง — parser อ่านได้roughly แต่ยังไม่มีเทสต์)
+
+## 3.6 ชั้น B — grammar + resolver + cross-check (ทำแล้ว)
+
+แยก **3 ชั้น** ชัดเจน (ตกลงกับ user 2026-12):
+
+| ชั้น | ทำอะไร | ไฟล์ |
+|---|---|---|
+| **A อ่าน** | det+rec / crop | `core/`, `capture/` |
+| **B เงิน** | แปลงบรรทัด → kind/qty/unit/price/amount และ **ตรวจว่ายอดลงตัว** | `parse/RowGrammar.kt` · `parse/MoneyResolver.kt` · `model/ReceiptValidator.kt` |
+| **C หมวดหมู่** | "สินค้านี้คืออะไร" — **ยังไม่ทำ** (รอตัดสิน) | — |
+
+### RowGrammar — ไวยากรณ์บรรทัด (6 แบบ + keyword)
+
+```
+name                    12.00
+1  name                 12.00    ← คอลัมน์จำนวนซ้าย (7-Eleven)
+2  name  @15.00         30.00    ← @unitPrice กลางบรรทัด
+name  *2  130.00 / 260.00        ← unit / amount (Makro)
+name  *3 กก 100.00 / 300.00      ← qty + หน่วย (กก.) + unit / amount
+name  2 x 45.00         90.00    ← qty x unit
+name  ฿49                        ← เงินจำนวนเต็ม + สัญลักษณ์
+```
+
+`RowKind` = ITEM · DISCOUNT · PROMO · FEE · PAYMENT · SAVINGS · SUBTOTAL · TOTAL · VAT · HEADER · UNKNOWN
+ลำดับการตรวจ keyword (สำคัญ): SAVINGS → TOTAL → SUBTOTAL → VAT → DISCOUNT → PROMO → **PAYMENT → FEE**
+
+**⚠ บทเรียน**: อย่าใส่ `"1+1"` ในรายการคำโปร — `ThaiText.fold` ตัด `+` ออก → กลายเป็น `"11"` → ทุกบรรทัดที่มีเลข 11 (ราคา/TID/สาขา) เป็น PROMO หมด
+และ `"counter service"` มีคำว่า `service` ⇒ ห้ามมี `"service"` เดี่ยวใน FEE + ต้องเช็ค PAYMENT ก่อน FEE
+
+### MoneyResolver — สมการ
+
+```
+Σ items + vat + serviceCharge − discount === total   (เผื่อ ±1 บาท · VAT เพิ่ม/รวมในยอด)
+```
+
+- ถ้าไม่ลงตัว → `Resolution.reconciled = false` (validator ออก `TOTALS_MISMATCH` / `ITEMS_SUM_MISMATCH`)
+- **PROMO ที่มีราคา** หรือบรรทัดที่ชื่อมีคำว่า ส่วนลด/แถม/ฟรี/โปร → เข้า `ambiguousLines` ⇒ `AMBIGUOUS_ROWS` → **DRAFT** (ไม่เดา)
+- `discount`/`serviceCharge` **บวกสะสม** หลายบรรทัดได้
+
+### ReceiptVerifier — "OCR ถูกไหม" (ไม่เชื่อ AI เอง)
+
+- `ReceiptItem.sourceLine` = บรรทัดที่พิมพ์จริง (AI ต้องส่งมา — prompt บังคับ) และ `ReceiptItem.unit`
+- `ReceiptVerifier.verify(receipt, lines)` → ต้องเจอ **ทั้งชื่อ (fuzzy ≥ 0.75) และจำนวนเงิน** บนบรรทัดเดียวกัน
+- AI path: หลัง AI สำเร็จ → `app.localOcr().read(crop)` → verify → `UNVERIFIED_ITEMS` → **DRAFT**
+- ถ้าไม่มี lines (OCR ล้ม) → `available=false` (ข้าม, ไม่บล็อก)
+
+### Tests (เพิ่มในรอบนี้)
+
+`RowGrammarTest` 10 · `MoneyResolverTest` 5 · `ReceiptVerifierTest` 3 · `ReceiptValidatorTest` +2 (AMBIGUOUS_ROWS / UNVERIFIED_ITEMS)
 
 ## 4. กติกาความปลอดภัย (ห้ามแก้)
 

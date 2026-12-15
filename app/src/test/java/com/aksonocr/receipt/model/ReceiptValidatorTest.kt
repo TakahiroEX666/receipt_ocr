@@ -81,6 +81,26 @@ class ReceiptValidatorTest {
     }
 
     @Test
+    fun `ambiguous printed rows block auto import`() {
+        val receipt = receipt().copy(ambiguousLines = listOf("ซื้อ 1 แถม 1 50.00"))
+        val result = ReceiptValidator.validate(receipt)
+        assertTrue(result.issues.contains(ReceiptIssue.AMBIGUOUS_ROWS))
+        assertFalse(result.safeToAutoImport)
+    }
+
+    @Test
+    fun `ai items that are not on a printed line block auto import`() {
+        val report = VerificationReport(
+            verifiedItems = listOf("ข้าวผัด"),
+            unverified = listOf("ชาเขียว"),
+            available = true,
+        )
+        val result = ReceiptValidator.validate(receipt(), report)
+        assertTrue(result.issues.contains(ReceiptIssue.UNVERIFIED_ITEMS))
+        assertFalse(result.safeToAutoImport)
+    }
+
+    @Test
     fun `one baht of rounding is tolerated`() {
         val result = ReceiptValidator.validate(receipt(total = 210.6))
         assertEquals(emptyList<ReceiptIssue>(), result.issues)

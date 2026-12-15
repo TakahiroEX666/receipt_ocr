@@ -10,6 +10,10 @@ enum class ReceiptIssue {
     ITEM_AMOUNT_MISMATCH,
     ITEMS_SUM_MISMATCH,
     TOTALS_MISMATCH,
+    /** A printed row could be an item or a modifier — both readings exist. */
+    AMBIGUOUS_ROWS,
+    /** AI items that could not be matched back to a printed OCR line. */
+    UNVERIFIED_ITEMS,
 }
 
 data class ValidationResult(
@@ -30,7 +34,7 @@ object ReceiptValidator {
     const val MONEY_TOLERANCE = 1.00
     const val QTY_TOLERANCE = 1.00
 
-    fun validate(receipt: Receipt): ValidationResult {
+    fun validate(receipt: Receipt, verification: VerificationReport? = null): ValidationResult {
         val issues = ArrayList<ReceiptIssue>()
         val notes = ArrayList<String>()
 
@@ -64,6 +68,15 @@ object ReceiptValidator {
                 issues += ReceiptIssue.TOTALS_MISMATCH
                 notes += "total ${format(total)} matches none of ${candidates.map { format(it) }}"
             }
+        }
+
+        if (receipt.ambiguousLines.isNotEmpty()) {
+            issues += ReceiptIssue.AMBIGUOUS_ROWS
+            notes += "ambiguous rows: ${receipt.ambiguousLines.joinToString(" | ")}"
+        }
+        if (verification != null && verification.unverified.isNotEmpty()) {
+            issues += ReceiptIssue.UNVERIFIED_ITEMS
+            notes += "not found on the printed lines: ${verification.unverified.joinToString(" | ")}"
         }
 
         return ValidationResult(

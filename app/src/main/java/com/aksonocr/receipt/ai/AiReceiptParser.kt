@@ -69,8 +69,10 @@ object AiReceiptParser {
         return ReceiptItem(
             name = name,
             qty = obj.numberOf("qty", "quantity", "count"),
-            unitPrice = obj.numberOf("unitPrice", "unit_price", "unit", "pricePerUnit"),
+            unit = obj.stringOf("unit", "uom", "weightUnit"),
+            unitPrice = obj.numberOf("unitPrice", "unit_price", "pricePerUnit"),
             amount = amount,
+            sourceLine = obj.stringOf("sourceLine", "source_line", "printedLine", "line"),
         )
     }
 
@@ -115,7 +117,13 @@ object AiReceiptParser {
             val day = slash.groupValues[1].toInt()
             val month = slash.groupValues[2].toInt()
             val yearRaw = slash.groupValues[3].toInt()
-            val year = buddhistToGregorian(if (yearRaw < 100) 2500 + yearRaw else yearRaw)
+            // 7-Eleven prints "10/11/69" (Buddhist) while a shop prints "4/12/26" (Gregorian):
+            // a two-digit year at or above 50 is a Buddhist year, below 50 is 20xx.
+            val year = when {
+                yearRaw >= 100 -> buddhistToGregorian(yearRaw)
+                yearRaw >= 50 -> yearRaw + 2500 - 543
+                else -> 2000 + yearRaw
+            }
             if (day in 1..31 && month in 1..12) {
                 return "%04d-%02d-%02d".format(year, month, day)
             }

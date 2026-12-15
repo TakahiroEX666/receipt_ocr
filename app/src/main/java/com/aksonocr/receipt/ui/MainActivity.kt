@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
@@ -24,6 +25,7 @@ import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import com.aksonocr.receipt.ReceiptApp
 import com.aksonocr.receipt.ReceiptPipeline
+import com.aksonocr.receipt.capture.AutoCaptureTimer
 import com.aksonocr.receipt.capture.Bitmaps
 import com.aksonocr.receipt.capture.ImageProxyGray
 import com.aksonocr.receipt.capture.PaperGate
@@ -53,6 +55,10 @@ class MainActivity : ComponentActivity() {
     @Volatile private var lastGate: PaperResult? = null
     @Volatile private var busy = false
 
+    // Auto capture: the gate has to hold for a few seconds before the shutter fires on its own.
+    @Volatile private var autoCaptureMillis = AutoCaptureTimer.DEFAULT_HOLD_MILLIS
+    @Volatile private var autoCapture = AutoCaptureTimer(autoCaptureMillis, SystemClock::elapsedRealtime)
+
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -73,8 +79,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        val seconds = app.settingsStore.load().autoCaptureSeconds
+        autoCaptureMillis = if (seconds <= 0) 0L else seconds * 1000L
+        autoCapture = AutoCaptureTimer(
+            if (autoCaptureMillis > 0L) autoCaptureMillis else AutoCaptureTimer.DEFAULT_HOLD_MILLIS,
+            SystemClock::elapsedRealtime,
+        )
         if (::statusText.isInitialized && !busy) {
-            statusText.text = describe(lastGate)
+            statusText.text = describe(lastGate, null)
         }
     }
 
@@ -168,12 +180,15 @@ class MainActivity : ComponentActivity() {
             val gray = ImageProxyGray.toGray(proxy) ?: return
             val result = PaperGate.evaluate(gray)
             lastGate = result
+            val timer = autoCapture
+            val state = if (autoCaptureMillis > 0L) timer.onFrame(result.passed) else AutoCaptureTimer.off()
             val rotation = proxy.imageInfo.rotationDegrees
             runOnUiThread {
-                overlay.update(result, gray.width, gray.height, rotation)
+                overlay.update(result, gray.width, gray.height, rotation, state.progress)
                 captureButton.isEnabled = result.passed && !busy
-                statusText.text = describe(result)
+                statusText.text = describe(result, state)
             }
+            if (state.triggered) runOnUiThread { capture() }
         } catch (error: Exception) {
             runOnUiThread { statusText.text = "ตรวจเฟรมไม่ได้: ${error.message}" }
         } finally {
@@ -181,9 +196,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun describe(result: PaperResult?): String {
+    private fun describe(result: PaperResult?, state: AutoCaptureTimer.State?): String {
         if (result == null) return "เล็งกระดาษให้อยู่ในกรอบ"
         if (result.passed) {
+            if (autoCaptureMillis > 0L && state != null && state.remainingMillis > 0L) {
+                return String.format(
+                    java.util.Locale.US,
+                    "พร้อมถ่ายใน %.1f วิ — ถือนิ่ง ๆ",
+                    state.remainingMillis / 1000f,
+                )
+            }
             return String.format(
                 java.util.Locale.US,
                 "พร้อมถ่าย · คมชัด %.0f · เอียง %.1f°",
@@ -216,10 +238,11 @@ class MainActivity : ComponentActivity() {
         if (busy) return
         val capture = imageCapture ?: return
         if (lastGate?.passed != true) {
-            statusText.text = describe(lastGate)
+            statusText.text = describe(lastGate, null)
             return
         }
         busy = true
+        autoCapture.reset()
         captureButton.isEnabled = false
         statusText.text = "กำลังอ่านใบเสร็จ..."
         val file = File(cacheDir, "receipt-capture.jpg")
@@ -273,7 +296,8 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 busy = false
                 captureButton.isEnabled = true
-                statusText.text = describe(lastGate)
+                autoCapture.reset()
+                statusText.text = describe(lastGate, null)
                 startActivity(intent)
             }
         } catch (error: Exception) {
@@ -283,6 +307,7 @@ class MainActivity : ComponentActivity() {
 
     private fun fail(message: String) {
         busy = false
+        autoCapture.reset()
         runOnUiThread {
             captureButton.isEnabled = lastGate?.passed == true
             statusText.text = message

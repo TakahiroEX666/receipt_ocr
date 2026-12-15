@@ -17,6 +17,7 @@ class AiSettingsStore(context: Context) {
             model = prefs.getString(KEY_MODEL, null) ?: preset.defaultModel.ifEmpty { AiPresets.GEMINI.defaultModel },
             offlineOnly = prefs.getBoolean(KEY_OFFLINE, BuildConfig.DEFAULT_OFFLINE_ONLY),
             consentGiven = prefs.getBoolean(KEY_CONSENT, false),
+            autoCaptureSeconds = prefs.getInt(KEY_AUTO_CAPTURE, 3),
         )
     }
 
@@ -27,6 +28,7 @@ class AiSettingsStore(context: Context) {
             .putString(KEY_MODEL, settings.model)
             .putBoolean(KEY_OFFLINE, settings.offlineOnly)
             .putBoolean(KEY_CONSENT, settings.consentGiven)
+            .putInt(KEY_AUTO_CAPTURE, settings.autoCaptureSeconds)
             .apply()
     }
 
@@ -41,5 +43,6 @@ class AiSettingsStore(context: Context) {
         private const val KEY_MODEL = "model"
         private const val KEY_OFFLINE = "offline_only"
         private const val KEY_CONSENT = "consent_given"
+        private const val KEY_AUTO_CAPTURE = "auto_capture_seconds"
     }
 }
