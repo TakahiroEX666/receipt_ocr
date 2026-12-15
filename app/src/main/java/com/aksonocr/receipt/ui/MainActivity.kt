@@ -177,8 +177,9 @@ class MainActivity : ComponentActivity() {
     private fun analyzeFrame(proxy: ImageProxy) {
         try {
             if (busy) return
-            val gray = ImageProxyGray.toGray(proxy) ?: return
-            val result = PaperGate.evaluate(gray)
+            val frame = ImageProxyGray.toFrame(proxy) ?: return
+            val gray = frame.gray
+            val result = PaperGate.evaluate(gray, frame.saturation)
             lastGate = result
             val timer = autoCapture
             val state = if (autoCaptureMillis > 0L) timer.onFrame(result.passed) else AutoCaptureTimer.off()
@@ -268,8 +269,9 @@ class MainActivity : ComponentActivity() {
                 fail("อ่านไฟล์ภาพไม่ได้")
                 return
             }
-            val gray = Bitmaps.toGray(bitmap, Bitmaps.GATE_MAX_SIDE)
-            val gateOnStill = PaperGate.evaluate(gray)
+            val frame = Bitmaps.toFrame(bitmap, Bitmaps.GATE_MAX_SIDE)
+            val gray = frame.gray
+            val gateOnStill = PaperGate.evaluate(gray, frame.saturation)
             val scaleX = bitmap.width.toFloat() / gray.width.toFloat()
             val scaleY = bitmap.height.toFloat() / gray.height.toFloat()
             val quad = gateOnStill.quad?.scaled(scaleX, scaleY)

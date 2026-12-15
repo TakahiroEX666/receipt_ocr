@@ -41,6 +41,34 @@ object Bitmaps {
         return GrayImage(width, height, gray)
     }
 
+    /** Luma + chroma saturation of a still image (used for the gate on the captured photo). */
+    fun toFrame(bitmap: Bitmap, maxSide: Int): FrameImage {
+        val longSide = maxOf(bitmap.width, bitmap.height)
+        val scale = if (longSide > maxSide) maxSide.toFloat() / longSide else 1f
+        val width = maxOf(1, (bitmap.width * scale).toInt())
+        val height = maxOf(1, (bitmap.height * scale).toInt())
+        val scaled = if (width == bitmap.width && height == bitmap.height) {
+            bitmap
+        } else {
+            Bitmap.createScaledBitmap(bitmap, width, height, true)
+        }
+        val pixels = IntArray(width * height)
+        scaled.getPixels(pixels, 0, width, 0, 0, width, height)
+        val gray = ByteArray(width * height)
+        val saturation = ByteArray(width * height)
+        for (i in pixels.indices) {
+            val pixel = pixels[i]
+            val red = (pixel shr 16) and 0xFF
+            val green = (pixel shr 8) and 0xFF
+            val blue = pixel and 0xFF
+            gray[i] = ((red * 299 + green * 587 + blue * 114) / 1000).toByte()
+            val chroma = maxOf(red, green, blue) - minOf(red, green, blue)
+            saturation[i] = (chroma * 2).coerceIn(0, 255).toByte()
+        }
+        if (scaled !== bitmap) scaled.recycle()
+        return FrameImage(GrayImage(width, height, gray), GrayImage(width, height, saturation))
+    }
+
     fun fromGray(image: GrayImage): Bitmap {
         val pixels = IntArray(image.width * image.height)
         for (y in 0 until image.height) {

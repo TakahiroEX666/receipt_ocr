@@ -1,5 +1,6 @@
 package com.aksonocr.receipt.capture
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -91,6 +92,49 @@ class PaperGateTest {
         }
         val result = PaperGate.evaluate(image)
         assertTrue("issues=${result.issues}", result.issues.contains(PaperIssue.SHADOW))
+    }
+
+    @Test
+    fun `a bright background blob at the frame edge is not the paper`() {
+        // The bug from the real photos: a bright wall/bottle touching the border has a larger area
+        // than the receipt, so "largest component" ended on the border and reported EDGE_CUT_OFF.
+        val pixels = ByteArray(400 * 300) { 40 }
+        for (y in 0..60) for (x in 0 until 400) pixels[y * 400 + x] = 210.toByte()
+        for (y in 140 until 260) for (x in 100 until 300) {
+            pixels[y * 400 + x] = (if ((y - 140) % 20 < 4) 60 else 190).toByte()
+        }
+        val result = PaperGate.evaluate(GrayImage(400, 300, pixels))
+        assertTrue("issues=${result.issues}", result.passed)
+        assertEquals(100f, result.quad!!.topLeft.x, 1f)
+    }
+
+    @Test
+    fun `a narrow receipt that fills a fifth of the frame still passes`() {
+        val pixels = ByteArray(400 * 300) { 40 }
+        for (y in 30 until 290) for (x in 150 until 240) {
+            pixels[y * 400 + x] = (if ((y - 30) % 20 < 4) 60 else 200).toByte()
+        }
+        val result = PaperGate.evaluate(GrayImage(400, 300, pixels))
+        assertTrue("issues=${result.issues}", result.passed)
+        assertTrue("ratio=${result.metrics.paperRatio}", result.metrics.paperRatio in 0.15f..0.25f)
+    }
+
+    @Test
+    fun `a coloured background is ignored when saturation is available`() {
+        // A bright wall with the same luma as the paper: only chroma tells them apart.
+        val luma = ByteArray(400 * 300) { 215.toByte() }
+        val chroma = ByteArray(400 * 300) { 90.toByte() }
+        for (y in 60 until 240) for (x in 120 until 280) {
+            luma[y * 400 + x] = (if ((y - 60) % 20 < 4) 70 else 205).toByte()
+            chroma[y * 400 + x] = 8
+        }
+        val gray = GrayImage(400, 300, luma)
+        val saturation = GrayImage(400, 300, chroma)
+        val without = PaperGate.evaluate(gray)
+        val with = PaperGate.evaluate(gray, saturation)
+        assertFalse(without.passed)
+        assertTrue("issues=${with.issues}", with.passed)
+        assertEquals(120f, with.quad!!.topLeft.x, 2f)
     }
 
     @Test

@@ -55,6 +55,9 @@ app/src/main/java/com/aksonocr/receipt/
 | เรื่อง | ค่า | เหตุผล |
 |---|---|---|
 | gate frame | ย่อด้านยาว **400** (`Bitmaps.GATE_MAX_SIDE`) | พอเห็นขอบกระดาษ, เบา |
+| paper area | ≥ **0.12** ของเฟรม (เดิม 0.25 — สลิปยาวแคบจริงวัดได้ 0.19–0.22) | ภาพ /receipt |
+| saturation | `maxSaturation = 60` (0..255) — pixel สีจัดไม่ใช่กระดาษ | แขน/ผนังเบจสว่างเท่ากระดาษ |
+| paper component | **ไม่แตะขอบเฟรม** (interior) + closing **แนวตั้งเท่านั้น** (bridges text) | เดิม component ใหญ่สุดแตะขอบ → EDGE_CUT_OFF ปลอม |
 | crop ส่ง AI | ด้านยาว ≤ **1600** (`Bitmaps.CROP_MAX_SIDE`), JPEG **q85** | ตามที่ตกลง: ส่งเฉพาะ crop |
 | paperArea | ≥ **0.25** ของเฟรม | กันกระดาษเล็ก/ไกล |
 | skew | < **10°** | ตามที่ตกลง |
