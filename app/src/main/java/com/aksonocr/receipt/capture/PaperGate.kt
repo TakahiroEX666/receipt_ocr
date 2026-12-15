@@ -83,6 +83,8 @@ object PaperGate {
 
     private class Region(val pixels: BooleanArray, val area: Int)
 
+    private class Attempt(val threshold: Int, val mask: BooleanArray, val component: Component)
+
     /**
      * @param saturation optional chroma image the same size as [image]; when present, colourful
      * pixels are never paper — a bright arm or a beige wall otherwise merges with the receipt and
@@ -96,27 +98,43 @@ object PaperGate {
         val threshold = otsu(histogram, width * height)
 
         val usableSaturation = saturation?.takeIf { it.width == width && it.height == height }
-        val bright = BooleanArray(width * height) {
-            val x = it % width
-            val y = it / width
-            val luma = image.at(x, y)
-            luma > threshold && (usableSaturation == null || usableSaturation.at(x, y) <= config.maxSaturation)
-        }
         val radius = closingRadius(width, height)
-        // Vertical-only growth: printed text is dark and splits the paper into strips, but growing
-        // sideways would merge the receipt with a bright neighbour and drag the quad to the border.
-        val grown = dilateVertical(bright, width, height, radius)
-        val components = components(grown, width, height, config.maxComponents)
-        val interior = components.filter {
-            it.minX > 0 && it.maxX < width - 1 && it.minY > 0 && it.maxY < height - 1
-        }
         val minArea = MIN_PAPER_AREA_RATIO * width * height
-        val paper = interior.filter { it.area >= minArea }.maxByOrNull { it.area }
 
-        if (paper == null) {
+        // One global Otsu cut is not enough: a light grey wall sits close to paper white, so the
+        // wall merges with the receipt and the blob touches the frame edge — the gate then said
+        // "edge cut off" while the receipt was fully inside. Try a few brighter cuts too and keep
+        // the largest component that does NOT touch the frame.
+        var attempt: Attempt? = null
+        var lastComponents: List<Component> = emptyList()
+        var lastThreshold = threshold
+        for (candidate in candidateThresholds(histogram, width * height)) {
+            val mask = BooleanArray(width * height) {
+                val x = it % width
+                val y = it / width
+                image.at(x, y) > candidate &&
+                    (usableSaturation == null || usableSaturation.at(x, y) <= config.maxSaturation)
+            }
+            // Vertical-only growth: printed text is dark and splits the paper into strips, but
+            // growing sideways would merge the receipt with a bright neighbour.
+            val grown = dilateVertical(mask, width, height, radius)
+            val found = components(grown, width, height, config.maxComponents)
+            lastComponents = found
+            lastThreshold = candidate
+            val pick = found
+                .filter { it.minX > 0 && it.maxX < width - 1 && it.minY > 0 && it.maxY < height - 1 }
+                .filter { it.area >= minArea }
+                .maxByOrNull { it.area }
+                ?: continue
+            if (attempt == null || pick.area > attempt.component.area) {
+                attempt = Attempt(candidate, grown, pick)
+            }
+        }
+
+        if (attempt == null) {
             // A big bright blob that touches the frame is the paper held too close (or a bright
             // background merged with it) — say "move it inside the frame" instead of "no paper".
-            val largest = components.maxByOrNull { it.area }
+            val largest = lastComponents.maxByOrNull { it.area }
             val touchingBorder = largest != null && largest.area >= minArea
             return PaperResult(
                 passed = false,
@@ -128,11 +146,14 @@ object PaperGate {
                     glareRatio = 0f,
                     shadowRatio = 0f,
                     skewDegrees = 0f,
-                    components = components.size,
-                    otsu = threshold,
+                    components = lastComponents.size,
+                    otsu = lastThreshold,
                 ),
             )
         }
+
+        val paper = attempt.component
+        val grown = attempt.mask
 
         // The closing dilated the paper outwards; eroding the filled region restores its edges
         // while keeping the text inside the region (text is interior, so it survives the erosion).
@@ -219,8 +240,8 @@ object PaperGate {
                 glareRatio = glareRatio,
                 shadowRatio = shadowRatio,
                 skewDegrees = quad.maxSkewDegrees(),
-                components = components.size,
-                otsu = threshold,
+                components = lastComponents.size,
+                otsu = attempt.threshold,
             ),
         )
     }
@@ -249,6 +270,24 @@ object PaperGate {
             }
         }
         return threshold
+    }
+
+    /** Otsu plus brighter cuts so a grey wall can drop out of the mask. */
+    private fun candidateThresholds(histogram: IntArray, total: Int): List<Int> {
+        val values = ArrayList<Int>(8)
+        values += otsu(histogram, total)
+        for (fraction in PERCENTILES) values += percentile(histogram, total, fraction)
+        return values.filter { it in 1..253 }.distinct().sorted()
+    }
+
+    private fun percentile(histogram: IntArray, total: Int, fraction: Float): Int {
+        val target = (total * fraction).toInt()
+        var accumulated = 0
+        for (value in 0 until 256) {
+            accumulated += histogram[value]
+            if (accumulated >= target) return value
+        }
+        return 255
     }
 
     /** Closing radius: wide enough to bridge a printed text line at gate resolution. */
@@ -416,6 +455,7 @@ object PaperGate {
     /** Below this share of the frame the brightest blob is not a paper. */
     private const val MIN_PAPER_AREA_RATIO = 0.04f
     private const val MIN_SHARPNESS_SAMPLES = 200
+    private val PERCENTILES = floatArrayOf(0.60f, 0.68f, 0.75f, 0.82f, 0.88f, 0.93f)
     private const val GLARE_LEVEL = 250
     private const val SHADOW_LEVEL = 40
 }

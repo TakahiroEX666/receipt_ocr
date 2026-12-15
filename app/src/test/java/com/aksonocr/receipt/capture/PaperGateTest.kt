@@ -138,6 +138,28 @@ class PaperGateTest {
     }
 
     @Test
+    fun `a grey wall next to the paper does not hide the receipt`() {
+        // The real /receipt photo: light grey wall (180) behind a white receipt (210) with a hand.
+        // Otsu merges wall + paper into one blob that touches the frame; only a brighter cut
+        // separates them.
+        val luma = ByteArray(400 * 300) { 180.toByte() }
+        val chroma = ByteArray(400 * 300) { 15.toByte() }
+        for (y in 150 until 300) for (x in 0 until 110) {
+            luma[y * 400 + x] = 150.toByte()
+            chroma[y * 400 + x] = 120.toByte()
+        }
+        for (y in 50 until 260) for (x in 120 until 280) {
+            luma[y * 400 + x] = (if ((y - 50) % 20 < 4) 60 else 210).toByte()
+            chroma[y * 400 + x] = 10
+        }
+        val result = PaperGate.evaluate(GrayImage(400, 300, luma), GrayImage(400, 300, chroma))
+        assertTrue("issues=${result.issues}", result.passed)
+        val quad = result.quad!!
+        assertEquals(120f, quad.topLeft.x, 2f)
+        assertTrue("top=${quad.topLeft.y}", quad.topLeft.y in 50f..60f)
+    }
+
+    @Test
     fun `otsu splits a two tone image between the tones`() {
         val histogram = IntArray(256)
         histogram[40] = 1000
