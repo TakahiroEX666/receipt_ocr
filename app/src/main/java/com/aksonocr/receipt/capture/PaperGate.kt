@@ -15,7 +15,7 @@ enum class PaperIssue {
 }
 
 data class PaperMetrics(
-    /** Largest bright component (the paper) over the whole frame. */
+    /** Paper area over the whole frame. */
     val paperRatio: Float,
     /** Variance of the Laplacian inside the paper: low means motion/defocus blur. */
     val sharpness: Float,
@@ -41,6 +41,11 @@ data class PaperResult(
  * It never runs OCR — the AI path only needs a clean crop, and the local fallback reads the
  * crop afterwards. Every threshold is a heuristic and is reported through [PaperMetrics] so a
  * failing frame shows the numbers that failed instead of a silent "no".
+ *
+ * The bright mask is **closed** (dilate then erode) before anything is measured: printed text is
+ * dark and would otherwise cut the paper into horizontal strips, which used to make the gate
+ * reject sharp receipts as "blurry" or "no paper" and made a shadow impossible to detect (a
+ * shadow pixel is never bright). Measurements then run over the filled paper region.
  */
 object PaperGate {
 
@@ -67,6 +72,8 @@ object PaperGate {
         val bottomLeft: Int,
     )
 
+    private class Region(val pixels: BooleanArray, val area: Int)
+
     fun evaluate(image: GrayImage, config: Config = Config()): PaperResult {
         val width = image.width
         val height = image.height
@@ -74,8 +81,10 @@ object PaperGate {
         for (value in image.pixels) histogram[value.toInt() and 0xFF]++
         val threshold = otsu(histogram, width * height)
 
-        val mask = BooleanArray(width * height) { image.at(it % width, it / width) > threshold }
-        val components = components(mask, width, height, config.maxComponents)
+        val bright = BooleanArray(width * height) { image.at(it % width, it / width) > threshold }
+        val radius = closingRadius(width, height)
+        val closed = dilate(bright, width, height, radius)
+        val components = components(closed, width, height, config.maxComponents)
         val paper = components.maxByOrNull { it.area }
 
         if (paper == null || paper.area < MAX_PAPER_MISSING_RATIO * width * height) {
@@ -85,7 +94,7 @@ object PaperGate {
                 quad = null,
                 metrics = PaperMetrics(
                     paperRatio = (paper?.area ?: 0).toFloat() / (width * height).toFloat(),
-                    sharpness = sharpness(image, mask, 0, 0, width - 1, height - 1),
+                    sharpness = 0f,
                     glareRatio = 0f,
                     shadowRatio = 0f,
                     skewDegrees = 0f,
@@ -95,35 +104,72 @@ object PaperGate {
             )
         }
 
+        // The closing dilated the paper outwards; eroding the filled region restores its edges
+        // while keeping the text inside the region (text is interior, so it survives the erosion).
+        val filled = fillRegion(closed, width, height, paper.topLeft)
+        val eroded = erode(filled.pixels, width, height, radius)
+        val region = when {
+            count(eroded) * 2 >= filled.area -> eroded
+            else -> filled.pixels
+        }
+
+        var topLeft = paper.topLeft
+        var topRight = paper.topRight
+        var bottomRight = paper.bottomRight
+        var bottomLeft = paper.bottomLeft
+        var topLeftScore = Int.MAX_VALUE
+        var topRightScore = Int.MIN_VALUE
+        var bottomRightScore = Int.MIN_VALUE
+        var bottomLeftScore = Int.MAX_VALUE
+        var paperPixels = 0
+        var minX = width - 1
+        var maxX = 0
+        var minY = height - 1
+        var maxY = 0
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val index = y * width + x
+                if (!region[index]) continue
+                paperPixels++
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+                val sum = x + y
+                val diff = x - y
+                if (sum < topLeftScore) { topLeftScore = sum; topLeft = index }
+                if (diff > topRightScore) { topRightScore = diff; topRight = index }
+                if (sum > bottomRightScore) { bottomRightScore = sum; bottomRight = index }
+                if (diff < bottomLeftScore) { bottomLeftScore = diff; bottomLeft = index }
+            }
+        }
+
         val quad = Quad(
-            topLeft = pointOf(paper.topLeft, width),
-            topRight = pointOf(paper.topRight, width),
-            bottomRight = pointOf(paper.bottomRight, width),
-            bottomLeft = pointOf(paper.bottomLeft, width),
+            topLeft = pointOf(topLeft, width),
+            topRight = pointOf(topRight, width),
+            bottomRight = pointOf(bottomRight, width),
+            bottomLeft = pointOf(bottomLeft, width),
         )
-        val paperRatio = paper.area.toFloat() / (width * height).toFloat()
+        val paperRatio = paperPixels.toFloat() / (width * height).toFloat()
         val margin = config.edgeMarginRatio * min(width, height)
         val borderXs = listOf(quad.topLeft.x, quad.topRight.x, quad.bottomRight.x, quad.bottomLeft.x)
         val borderYs = listOf(quad.topLeft.y, quad.topRight.y, quad.bottomRight.y, quad.bottomLeft.y)
         val cutOff = borderXs.any { it <= margin || it >= width - 1 - margin } ||
             borderYs.any { it <= margin || it >= height - 1 - margin }
 
-        val sharpness = sharpness(image, mask, paper.minX, paper.minY, paper.maxX, paper.maxY)
+        val sharpness = sharpness(image, region, minX, minY, maxX, maxY)
         var glare = 0
         var shadow = 0
-        var inside = 0
-        for (y in paper.minY..paper.maxY) {
-            for (x in paper.minX..paper.maxX) {
-                val index = y * width + x
-                if (!mask[index]) continue
-                inside++
+        for (y in minY..maxY) {
+            for (x in minX..maxX) {
+                if (!region[y * width + x]) continue
                 val value = image.at(x, y)
-                if (value >= 250) glare++
-                if (value <= 40) shadow++
+                if (value >= GLARE_LEVEL) glare++
+                if (value <= SHADOW_LEVEL) shadow++
             }
         }
-        val glareRatio = if (inside > 0) glare.toFloat() / inside.toFloat() else 0f
-        val shadowRatio = if (inside > 0) shadow.toFloat() / inside.toFloat() else 0f
+        val glareRatio = if (paperPixels > 0) glare.toFloat() / paperPixels.toFloat() else 0f
+        val shadowRatio = if (paperPixels > 0) shadow.toFloat() / paperPixels.toFloat() else 0f
 
         val issues = ArrayList<PaperIssue>()
         if (paperRatio < config.minPaperRatio) issues += PaperIssue.TOO_SMALL
@@ -175,10 +221,116 @@ object PaperGate {
         return threshold
     }
 
+    /** Closing radius: wide enough to bridge a printed text line at gate resolution. */
+    private fun closingRadius(width: Int, height: Int): Int = (min(width, height) / 100).coerceIn(2, 6)
+
+    private fun count(mask: BooleanArray): Int {
+        var total = 0
+        for (value in mask) if (value) total++
+        return total
+    }
+
     private fun pointOf(index: Int, width: Int): Pt =
         Pt((index % width).toFloat(), (index / width).toFloat())
 
-    /** 4-connected components of the bright mask, in scan order; capped for speed. */
+    /**
+     * Separable box dilation with a sliding window count (O(pixels) per pass, not O(pixels*radius)):
+     * this runs on every analysed camera frame.
+     */
+    private fun dilate(mask: BooleanArray, width: Int, height: Int, radius: Int): BooleanArray {
+        val horizontal = BooleanArray(mask.size)
+        for (y in 0 until height) {
+            val row = y * width
+            var count = 0
+            for (i in 0..min(width - 1, radius)) if (mask[row + i]) count++
+            for (x in 0 until width) {
+                horizontal[row + x] = count > 0
+                val remove = x - radius
+                if (remove >= 0 && mask[row + remove]) count--
+                val add = x + radius + 1
+                if (add < width && mask[row + add]) count++
+            }
+        }
+        val out = BooleanArray(mask.size)
+        for (x in 0 until width) {
+            var count = 0
+            for (j in 0..min(height - 1, radius)) if (horizontal[j * width + x]) count++
+            for (y in 0 until height) {
+                out[y * width + x] = count > 0
+                val remove = y - radius
+                if (remove >= 0 && horizontal[remove * width + x]) count--
+                val add = y + radius + 1
+                if (add < height && horizontal[add * width + x]) count++
+            }
+        }
+        return out
+    }
+
+    /** Separable box erosion (same sliding window; a pixel survives when its window is full). */
+    private fun erode(mask: BooleanArray, width: Int, height: Int, radius: Int): BooleanArray {
+        val horizontal = BooleanArray(mask.size)
+        for (y in 0 until height) {
+            val row = y * width
+            var count = 0
+            for (i in 0..min(width - 1, radius)) if (mask[row + i]) count++
+            for (x in 0 until width) {
+                val window = min(width - 1, x + radius) - max(0, x - radius) + 1
+                horizontal[row + x] = count == window
+                val remove = x - radius
+                if (remove >= 0 && mask[row + remove]) count--
+                val add = x + radius + 1
+                if (add < width && mask[row + add]) count++
+            }
+        }
+        val out = BooleanArray(mask.size)
+        for (x in 0 until width) {
+            var count = 0
+            for (j in 0..min(height - 1, radius)) if (horizontal[j * width + x]) count++
+            for (y in 0 until height) {
+                val window = min(height - 1, y + radius) - max(0, y - radius) + 1
+                out[y * width + x] = count == window
+                val remove = y - radius
+                if (remove >= 0 && horizontal[remove * width + x]) count--
+                val add = y + radius + 1
+                if (add < height && horizontal[add * width + x]) count++
+            }
+        }
+        return out
+    }
+
+    /** Flood fills one component and fills every row between its leftmost and rightmost pixel. */
+    private fun fillRegion(mask: BooleanArray, width: Int, height: Int, seed: Int): Region {
+        val visited = BooleanArray(mask.size)
+        val stack = IntArray(mask.size)
+        var top = 0
+        stack[top++] = seed
+        visited[seed] = true
+        val rowMin = IntArray(height) { Int.MAX_VALUE }
+        val rowMax = IntArray(height) { -1 }
+        while (top > 0) {
+            val index = stack[--top]
+            val x = index % width
+            val y = index / width
+            if (x < rowMin[y]) rowMin[y] = x
+            if (x > rowMax[y]) rowMax[y] = x
+            if (x > 0) pushIf(mask, visited, stack, index - 1)?.let { stack[top++] = it }
+            if (x < width - 1) pushIf(mask, visited, stack, index + 1)?.let { stack[top++] = it }
+            if (y > 0) pushIf(mask, visited, stack, index - width)?.let { stack[top++] = it }
+            if (y < height - 1) pushIf(mask, visited, stack, index + width)?.let { stack[top++] = it }
+        }
+        val region = BooleanArray(mask.size)
+        var area = 0
+        for (y in 0 until height) {
+            if (rowMax[y] < 0) continue
+            for (x in rowMin[y]..rowMax[y]) {
+                region[y * width + x] = true
+                area++
+            }
+        }
+        return Region(region, area)
+    }
+
+    /** 4-connected components of the mask, in scan order; capped for speed. */
     private fun components(mask: BooleanArray, width: Int, height: Int, maxComponents: Int): List<Component> {
         val visited = BooleanArray(width * height)
         val stack = IntArray(width * height)
@@ -233,8 +385,8 @@ object PaperGate {
         return index
     }
 
-    /** Variance of the 4-neighbour Laplacian over paper pixels inside the bounding box. */
-    private fun sharpness(image: GrayImage, mask: BooleanArray, minX: Int, minY: Int, maxX: Int, maxY: Int): Float {
+    /** Variance of the 4-neighbour Laplacian over the paper region (text edges included). */
+    private fun sharpness(image: GrayImage, region: BooleanArray, minX: Int, minY: Int, maxX: Int, maxY: Int): Float {
         val width = image.width
         val fromX = max(1, minX)
         val toX = min(width - 2, maxX)
@@ -247,8 +399,8 @@ object PaperGate {
         for (y in fromY..toY) {
             for (x in fromX..toX) {
                 val index = y * width + x
-                if (!mask[index]) continue
-                if (!mask[index - 1] || !mask[index + 1] || !mask[index - width] || !mask[index + width]) continue
+                if (!region[index]) continue
+                if (!region[index - 1] || !region[index + 1] || !region[index - width] || !region[index + width]) continue
                 val lap = 4 * image.at(x, y) - image.at(x - 1, y) - image.at(x + 1, y) -
                     image.at(x, y - 1) - image.at(x, y + 1)
                 sum += lap
@@ -264,4 +416,6 @@ object PaperGate {
     /** Below this share of the frame the brightest blob is not a paper. */
     private const val MAX_PAPER_MISSING_RATIO = 0.04f
     private const val MIN_SHARPNESS_SAMPLES = 200
+    private const val GLARE_LEVEL = 250
+    private const val SHADOW_LEVEL = 40
 }

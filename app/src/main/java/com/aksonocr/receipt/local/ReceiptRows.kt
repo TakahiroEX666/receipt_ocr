@@ -20,19 +20,28 @@ object ReceiptRows {
 
     data class Row(val text: String, val top: Int, val bottom: Int, val left: Int, val right: Int)
 
-    private val TOTAL_MARKERS = listOf(
+    /**
+     * Every marker is stored **folded** because the row text is folded before matching, and
+     * `ThaiText.fold` drops vowels and tone marks ("รวมเงิน" -> "รวมเงน"). Comparing a folded
+     * haystack against raw Thai needles silently never matches.
+     */
+    private val TOTAL_MARKERS = foldAll(
         "total", "grand total", "total due", "ยอดรวมทั้งสิ้น", "รวมทั้งสิ้น", "ยอดสุทธิ", "รวมสุทธิ", "สุทธิ",
     )
-    private val SUBTOTAL_MARKERS = listOf("subtotal", "sub total", "ยอดรวมสินค้า", "รวมเงิน", "ราคารวม", "ยอดก่อนภาษี")
-    private val VAT_MARKERS = listOf("vat", "ภาษีมูลค่าเพิ่ม", "ภาษี")
-    private val DISCOUNT_MARKERS = listOf("ส่วนลด", "discount")
-    private val SERVICE_MARKERS = listOf("ค่าบริการ", "service charge", "service")
-    private val PAYMENT_MARKERS = listOf(
+    private val SUBTOTAL_MARKERS = foldAll(
+        "subtotal", "sub total", "ยอดรวมสินค้า", "รวมเงิน", "ราคารวม", "ยอดก่อนภาษี",
+    )
+    private val VAT_MARKERS = foldAll("vat", "ภาษีมูลค่าเพิ่ม", "ภาษี")
+    private val DISCOUNT_MARKERS = foldAll("ส่วนลด", "discount")
+    private val SERVICE_MARKERS = foldAll("ค่าบริการ", "service charge", "service")
+    private val PAYMENT_MARKERS = foldAll(
         "เงินสด", "cash", "เงินทอน", "change", "qr", "พร้อมเพย์", "บัตร", "card", "โอน", "transfer",
     )
-    private val MERCHANT_SKIP = listOf(
+    private val MERCHANT_SKIP = foldAll(
         "receipt", "ใบเสร็จ", "ใบกำกับ", "tax id", "เลขประจำตัวผู้เสียภาษี", "เลขที่", "วันที่", "โทร", "tel",
     )
+
+    private fun foldAll(vararg needles: String): List<String> = needles.map { ThaiText.fold(it) }
     private val AMOUNT_REGEX = Regex("(?<![\\d.])(\\d{1,3}(?:,\\d{3})+(?:\\.\\d{2})?|\\d+\\.\\d{2})\\s*$")
     private val DATE_REGEX = Regex("(\\d{1,2}[./]\\d{1,2}[./]\\d{2,4})|(\\d{4}-\\d{2}-\\d{2})")
     private val TIME_REGEX = Regex("(\\d{1,2}[:.]\\d{2})(?:\\s*น)?")

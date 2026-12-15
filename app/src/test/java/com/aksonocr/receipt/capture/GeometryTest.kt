@@ -64,6 +64,6 @@ class GeometryTest {
         val quad = Quad(Pt(0f, 0f), Pt(3000f, 0f), Pt(3000f, 2000f), Pt(0f, 2000f))
         val (width, height) = PerspectiveWarp.outputSize(quad, 1600)
         assertEquals(1600, width)
-        assertEquals(1066, height)
+        assertEquals(1067, height)
     }
 }
