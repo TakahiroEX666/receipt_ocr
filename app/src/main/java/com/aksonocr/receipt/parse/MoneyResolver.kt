@@ -35,13 +35,26 @@ object MoneyResolver {
         var serviceCharge: Double? = null
         var total: Double? = null
 
-        for (row in rows) {
+        // A wrapped item name and its price on the next row count as one purchase.
+        for (row in RowGrammar.joinContinuations(rows)) {
             val amount = row.amount
             when (row.kind) {
                 RowKind.ITEM -> {
                     val name = row.name ?: continue
                     val value = amount ?: continue
+                    if (value < 0.0) {
+                        // "คืนสินค้า -12.00": a return reduces the bill, it is never a purchase.
+                        discount = (discount ?: 0.0) + (-value)
+                        notes += "return line treated as a discount: ${row.raw}"
+                        continue
+                    }
                     if (value <= 0.0) continue
+                    if (RowGrammar.nameLooksLikeDetail(name)) {
+                        // A unit-price annotation ("2.000@ 12.00/PCS") that OCR glued onto a
+                        // totals row: its money belongs to that row, not to a purchase.
+                        notes += "detail row ignored: ${row.raw}"
+                        continue
+                    }
                     if (RowGrammar.nameSuggestsModifier(name)) {
                         // "ส่วนลด..." printed without the usual word order: could be an item or a
                         // modifier — never silently choose.
@@ -55,7 +68,7 @@ object MoneyResolver {
                         unit = row.unit,
                     )
                 }
-                RowKind.DISCOUNT -> if (amount != null) discount = (discount ?: 0.0) + amount
+                RowKind.DISCOUNT -> if (amount != null) discount = (discount ?: 0.0) + kotlin.math.abs(amount)
                 RowKind.PROMO -> if (amount != null) {
                     // A promo line with a price usually reduces the bill, but some shops print the
                     // free item's value without reducing anything. Both readings reconcile
@@ -93,6 +106,18 @@ object MoneyResolver {
             !validation.issues.contains(ReceiptIssue.ITEMS_SUM_MISMATCH)
         if (!reconciled) {
             notes += "money does not reconcile: ${validation.notes.joinToString("; ")}"
+            resolvedTotal?.let { printed ->
+                val candidates = ReceiptValidator.totalCandidates(receipt, items.sumOf { it.amount })
+                val closest = candidates.minByOrNull { kotlin.math.abs(it - printed) }
+                if (closest != null) {
+                    notes += String.format(
+                        java.util.Locale.US,
+                        "closest reading %.2f (off by %.2f)",
+                        closest,
+                        kotlin.math.abs(closest - printed),
+                    )
+                }
+            }
         }
         return Resolution(receipt = receipt, reconciled = reconciled, ambiguousLines = ambiguous, notes = notes)
     }

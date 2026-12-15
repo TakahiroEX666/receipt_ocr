@@ -57,6 +57,10 @@ class AiReceiptParserTest {
         // A shop prints a Gregorian two-digit year, a 7-Eleven receipt prints a Buddhist one.
         assertEquals("2026-12-04", AiReceiptParser.normaliseDate("4/12/26"))
         assertEquals("2026-11-10", AiReceiptParser.normaliseDate("10/11/69"))
+        // Thai month names as printed on receipts.
+        assertEquals("2026-04-22", AiReceiptParser.normaliseDate("22 เม.ย. 69"))
+        assertEquals("2026-11-10", AiReceiptParser.normaliseDate("10 พ.ย. 2569"))
+        assertEquals("2026-01-01", AiReceiptParser.normaliseDate("1 มกราคม 2569"))
     }
 
     @Test

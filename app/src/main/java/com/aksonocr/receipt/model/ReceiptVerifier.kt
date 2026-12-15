@@ -45,18 +45,40 @@ object ReceiptVerifier {
     }
 
     private fun matches(item: ReceiptItem, texts: List<String>): Boolean {
-        val ordered = if (item.sourceLine.isNullOrBlank()) {
-            texts
-        } else {
-            listOf(item.sourceLine!!.trim()) + texts
-        }
-        for (text in ordered) {
-            if (!amountAppears(item.amount, text)) continue
-            val printedName = RowGrammar.parse(text).name
-            if (printedName != null && similar(item.name, printedName)) return true
-            if (similar(item.name, text)) return true
+        // A model often reports a multi-line sourceLine ("name\n24.00\n2.000@ 12.00/PCS"): the
+        // name and the money are on different printed rows, so the claim is checked line by line.
+        val claimed = item.sourceLine.orEmpty()
+            .split('\n')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (claimed.isNotEmpty() && blockMatches(item, claimed)) return true
+
+        for (index in texts.indices) {
+            if (lineMatches(item, texts[index])) return true
+            // Multi-line items: the name is on one printed row and the money on a neighbour.
+            val printedName = RowGrammar.parse(texts[index]).name
+            if (printedName != null && similar(item.name, printedName)) {
+                val neighbours = listOfNotNull(texts.getOrNull(index - 1), texts.getOrNull(index + 1))
+                if (neighbours.any { amountAppears(item.amount, it) }) return true
+            }
         }
         return false
+    }
+
+    /** Name and amount may sit on different rows of the claimed block. */
+    private fun blockMatches(item: ReceiptItem, lines: List<String>): Boolean {
+        val hasAmount = lines.any { amountAppears(item.amount, it) }
+        if (!hasAmount) return false
+        return lines.any { lineMatchesName(item, it) }
+    }
+
+    private fun lineMatches(item: ReceiptItem, text: String): Boolean =
+        amountAppears(item.amount, text) && lineMatchesName(item, text)
+
+    private fun lineMatchesName(item: ReceiptItem, text: String): Boolean {
+        val printedName = RowGrammar.parse(text).name
+        if (printedName != null && similar(item.name, printedName)) return true
+        return similar(item.name, text)
     }
 
     private fun similar(expected: String, actual: String): Boolean {

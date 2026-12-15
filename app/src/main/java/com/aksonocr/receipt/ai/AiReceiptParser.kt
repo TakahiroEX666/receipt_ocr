@@ -104,9 +104,40 @@ object AiReceiptParser {
         return match.value.toDoubleOrNull()
     }
 
+    /** Thai month names as printed on receipts ("เม.ย.", "เมษายน"). Keys are dot-free. */
+    private val THAI_MONTHS = mapOf(
+        "มค" to 1, "มกราคม" to 1,
+        "กพ" to 2, "กุมภาพันธ์" to 2,
+        "มีค" to 3, "มีนาคม" to 3,
+        "เมย" to 4, "เมษายน" to 4,
+        "พค" to 5, "พฤษภาคม" to 5,
+        "มิย" to 6, "มิถุนายน" to 6,
+        "กค" to 7, "กรกฎาคม" to 7,
+        "สค" to 8, "สิงหาคม" to 8,
+        "กย" to 9, "กันยายน" to 9,
+        "ตค" to 10, "ตุลาคม" to 10,
+        "พย" to 11, "พฤศจิกายน" to 11,
+        "ธค" to 12, "ธันวาคม" to 12,
+    )
+
     fun normaliseDate(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
         val text = raw.trim()
+        val thai = Regex("(\\d{1,2})\\s*([\\u0E00-\\u0E7F.]+)\\s*(\\d{2,4})").find(text)
+        if (thai != null) {
+            val token = thai.groupValues[2].replace(".", "")
+            val month = THAI_MONTHS[token]
+            if (month != null) {
+                val day = thai.groupValues[1].toInt()
+                val yearRaw = thai.groupValues[3].toInt()
+                val year = when {
+                    yearRaw >= 100 -> buddhistToGregorian(yearRaw)
+                    yearRaw >= 50 -> yearRaw + 2500 - 543
+                    else -> 2000 + yearRaw
+                }
+                if (day in 1..31) return "%04d-%02d-%02d".format(year, month, day)
+            }
+        }
         val iso = Regex("(\\d{4})-(\\d{2})-(\\d{2})").find(text)
         if (iso != null) {
             val year = iso.groupValues[1].toInt()

@@ -58,6 +58,7 @@ app/src/main/java/com/aksonocr/receipt/
 | paper area | ≥ **0.12** ของเฟรม (เดิม 0.25 — สลิปยาวแคบจริงวัดได้ 0.19–0.22) | ภาพ /receipt |
 | saturation | `maxSaturation = 60` (0..255) — pixel สีจัดไม่ใช่กระดาษ | แขน/ผนังเบจสว่างเท่ากระดาษ |
 | paper component | **ไม่แตะขอบเฟรม** (interior) + closing **แนวตั้งเท่านั้น** (bridges text) | เดิม component ใหญ่สุดแตะขอบ → EDGE_CUT_OFF ปลอม |
+| thresholds | **Otsu + percentiles 60/68/75/82/88/93** → เลือก component interior ที่ใหญ่สุด | ผนังสีเทาอ่อน (180) ใกล้กระดาษ (210) → Otsu เดียวรวมกัน แตะขอบจอ (เคสจริง 2026-12) |
 | crop ส่ง AI | ด้านยาว ≤ **1600** (`Bitmaps.CROP_MAX_SIDE`), JPEG **q85** | ตามที่ตกลง: ส่งเฉพาะ crop |
 | paperArea | ≥ **0.25** ของเฟรม | กันกระดาษเล็ก/ไกล |
 | skew | < **10°** | ตามที่ตกลง |
@@ -141,6 +142,20 @@ name  ฿49                        ← เงินจำนวนเต็ม +
 - ถ้าไม่ลงตัว → `Resolution.reconciled = false` (validator ออก `TOTALS_MISMATCH` / `ITEMS_SUM_MISMATCH`)
 - **PROMO ที่มีราคา** หรือบรรทัดที่ชื่อมีคำว่า ส่วนลด/แถม/ฟรี/โปร → เข้า `ambiguousLines` ⇒ `AMBIGUOUS_ROWS` → **DRAFT** (ไม่เดา)
 - `discount`/`serviceCharge` **บวกสะสม** หลายบรรทัดได้
+- **detail row** (`2.000@ 12.00/PCS`, `*******`) ไม่ใช่ item — OCR มักอ่านปนกับบรรทัด Total
+  (เคสจริง BCH: 184.00 ถูกนับเป็น item ที่ 5 → Σ=368 ≠ 184)
+- `ReceiptVerifier` แยก `sourceLine` หลายบรรทัด (`name\n24.00\n@12.00/PCS`) เป็นรายบรรทัด
+  + ตรวจข้ามบรรทัดข้างเคียงได้ (item หลายบรรทัด)
+
+### B: ความทนทานของ grammar/resolver (รอบ "ทำ B ให้สมบูรณ์")
+
+| เคส | กติกา |
+|---|---|
+| ชื่อยาวตัดบรรทัด (ชื่อบรรทัดบน ราคาบรรทัดล่าง) | `RowGrammar.joinContinuations` ต่อเป็น item เดียว (amount-only row → name row เหนือ) |
+| `คืนสินค้า -12.00` / บรรทัดติดลบ | amount ติดลบ → **discount** (ไม่ใช่ item) + note |
+| `ส่วนลด -3.00` | DISCOUNT ใช้ `abs` |
+| วันที่เดือนไทย (`22 เม.ย. 69`, `10 พ.ย. 2569`, `1 มกราคม 2569`) | `AiReceiptParser.normaliseDate` รองรับ พ.ศ./ค.ศ. 2 หลัก |
+| ยอดไม่ลงตัว | note บอกผลต่าง (`off by 5.00`) เพื่อ debug |
 
 ### ReceiptVerifier — "OCR ถูกไหม" (ไม่เชื่อ AI เอง)
 

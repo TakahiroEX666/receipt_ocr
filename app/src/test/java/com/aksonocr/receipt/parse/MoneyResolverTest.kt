@@ -50,6 +50,62 @@ class MoneyResolverTest {
     }
 
     @Test
+    fun `a glued unit price detail row does not add a fifth item`() {
+        // The real BCH receipt: OCR read "2.000@ 12.00/PCS" and the "Total ... 184.00" row as
+        // one line, which made 184.00 a 5th item and the total unreachable (368 != 184).
+        val result = resolve(
+            "เสม่อน234ก.  111.00",
+            "โค้ก1.5ลิตร  32.00",
+            "โรบัสด้า  17.00",
+            "บิ๊กไอซ์ 1.4 กก  24.00",
+            "2.0008 12.00/PCS  (5ชิ้น)*******184.00",
+            "Total  184.00",
+            "QR Payment  184.00",
+        )
+        assertEquals(4, result.receipt.items.size)
+        assertEquals(184.0, result.receipt.total!!, 0.001)
+        assertTrue(result.reconciled)
+        assertTrue(result.notes.any { it.contains("detail row ignored") })
+    }
+
+    @Test
+    fun `a wrapped item name reconciles with the total`() {
+        val result = resolve(
+            "น้ำยาซักผ้าสูตรเข้มข้น 1.5 ลิตร",
+            "45.00",
+            "น้ำยาล้างจาน 500 มล.",
+            "35.00",
+            "Total  80.00",
+        )
+        assertEquals(2, result.receipt.items.size)
+        assertEquals("น้ำยาซักผ้าสูตรเข้มข้น 1.5 ลิตร", result.receipt.items[0].name)
+        assertEquals(80.0, result.receipt.total!!, 0.001)
+        assertTrue(result.reconciled)
+        assertTrue(result.ambiguousLines.isEmpty())
+    }
+
+    @Test
+    fun `a return line reduces the total instead of becoming an item`() {
+        val result = resolve(
+            "ข้าวผัด  100.00",
+            "คืนสินค้า -20.00",
+            "TOTAL  80.00",
+        )
+        assertEquals(1, result.receipt.items.size)
+        assertEquals(20.0, result.receipt.discount!!, 0.001)
+        assertEquals(80.0, result.receipt.total!!, 0.001)
+        assertTrue(result.reconciled)
+        assertTrue(result.notes.any { it.contains("return line") })
+    }
+
+    @Test
+    fun `an unreconciled bill reports how far off it is`() {
+        val result = resolve("ข้าวผัด  50.00", "TOTAL  55.00")
+        assertFalse(result.reconciled)
+        assertTrue(result.notes.any { it.contains("off by 5.00") })
+    }
+
+    @Test
     fun `a priced promo row is flagged instead of guessed`() {
         val result = resolve(
             "ข้าวผัด  50.00",

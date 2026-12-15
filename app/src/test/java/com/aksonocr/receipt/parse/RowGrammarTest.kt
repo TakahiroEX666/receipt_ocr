@@ -99,6 +99,35 @@ class RowGrammarTest {
     }
 
     @Test
+    fun `a wrapped item name joins the price row below it`() {
+        val rows = listOf(
+            RowGrammar.parse("น้ำยาซักผ้าสูตรเข้มข้น 1.5 ลิตร"),
+            RowGrammar.parse("45.00"),
+        )
+        val joined = RowGrammar.joinContinuations(rows)
+        assertEquals(1, joined.size)
+        assertEquals(RowKind.ITEM, joined.single().kind)
+        assertEquals("น้ำยาซักผ้าสูตรเข้มข้น 1.5 ลิตร", joined.single().name)
+        assertEquals(45.0, joined.single().amount!!, 0.001)
+    }
+
+    @Test
+    fun `a return line keeps its negative amount`() {
+        val row = RowGrammar.parse("คืนสินค้า -12.00")
+        assertEquals(RowKind.ITEM, row.kind)
+        assertEquals(-12.0, row.amount!!, 0.001)
+        assertEquals("คืนสินค้า", row.name)
+    }
+
+    @Test
+    fun `a unit price detail row is not an item`() {
+        assertTrue(RowGrammar.nameLooksLikeDetail("2.000@ 12.00/PCS"))
+        assertTrue(RowGrammar.nameLooksLikeDetail("2.0008 12.00/PCS (5ชิ้น)"))
+        assertTrue(RowGrammar.nameLooksLikeDetail("ข้าว *******"))
+        assertTrue(!RowGrammar.nameLooksLikeDetail("โค้ก 1.5 ลิตร"))
+    }
+
+    @Test
     fun `an inline quantity form is read as qty times unit`() {
         val row = RowGrammar.parse("ชาเขียว 2 x 45.00  90.00")
         assertEquals(RowKind.ITEM, row.kind)

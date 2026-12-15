@@ -41,6 +41,8 @@ data class ParsedRow(
     val unit: String? = null,
     val unitPrice: Double? = null,
     val amount: Double? = null,
+    /** The name part even when the row has no amount (used to join a wrapped item). */
+    val body: String? = null,
 )
 
 object RowGrammar {
@@ -66,13 +68,14 @@ object RowGrammar {
     )
     private val SAVINGS_WORDS = foldAll("ประหยัด", "savings", "you save", "saved")
 
+    private const val MONEY = "(\\d{1,3}(?:,\\d{3})+(?:\\.\\d{2})?|\\d+(?:\\.\\d{2}))"
+
     /** "130.00 / 260.00" — unit price on the left, line amount on the right. */
-    private val UNIT_SLASH_AMOUNT = Regex(
-        "(\\d{1,3}(?:,\\d{3})+(?:\\.\\d{2})?|\\d+(?:\\.\\d{2}))\\s*/\\s*(\\d{1,3}(?:,\\d{3})+(?:\\.\\d{2})?|\\d+(?:\\.\\d{2}))\\s*$",
-    )
-    private val AMOUNT_AT_END = Regex(
-        "(?:฿|THB\\s*)?(\\d{1,3}(?:,\\d{3})+(?:\\.\\d{2})?|\\d+(?:\\.\\d{2}))\\s*$",
-    )
+    private val UNIT_SLASH_AMOUNT = Regex("$MONEY\\s*/\\s*$MONEY\\s*$")
+    private val AMOUNT_AT_END = Regex("(?:฿|THB\\s*)?$MONEY\\s*$")
+
+    /** "คืนสินค้า -12.00" — a return reduces the bill instead of adding to it. */
+    private val NEGATIVE_AMOUNT_AT_END = Regex("[-−]\\s*$MONEY\\s*$")
     private val SYMBOL_INTEGER_AT_END = Regex("(?:฿|THB)\\s*(\\d{1,6})\\s*$")
     private val LEADING_QUANTITY = Regex("^\\s*(\\d{1,3})\\s+(?=\\S)")
     private val STAR_QUANTITY = Regex("\\*(\\d+(?:\\.\\d+)?)\\s*(กก\\.?|kg|ชิ้น|แพ็ค|ลูก|ขวด|กล่อง|กระป๋อง|ถุง)?", RegexOption.IGNORE_CASE)
@@ -91,10 +94,14 @@ object RowGrammar {
         var amount: Double? = null
         var unitPrice: Double? = null
         var body = text
+        val negative = NEGATIVE_AMOUNT_AT_END.find(text)
         if (slash != null) {
             unitPrice = money(slash.groupValues[1])
             amount = money(slash.groupValues[2])
             body = text.substring(0, slash.range.first)
+        } else if (negative != null) {
+            amount = money(negative.groupValues[1])?.let { -it }
+            body = text.substring(0, negative.range.first)
         } else {
             val match = AMOUNT_AT_END.find(text)
             if (match != null) {
@@ -154,7 +161,44 @@ object RowGrammar {
             unit = unit,
             unitPrice = unitPrice,
             amount = amount,
+            body = name,
         )
+    }
+
+    /**
+     * A long item name wraps onto a second row and the price is printed on that row alone
+     * ("น้ำยาซักผ้าสูตรเข้มข้น 1.5 ลิตร" / "45.00"). The amount-only row is attached to the name
+     * row above it; without this the purchase lost its price and the bill never reconciled.
+     */
+    fun joinContinuations(rows: List<ParsedRow>): List<ParsedRow> {
+        val out = ArrayList<ParsedRow>(rows.size)
+        for (row in rows) {
+            val previous = out.lastOrNull()
+            if (previous != null && isAmountOnly(row) && canTakeAmount(previous)) {
+                out[out.size - 1] = previous.copy(
+                    kind = RowKind.ITEM,
+                    name = previous.body,
+                    amount = row.amount,
+                    raw = previous.raw + " " + row.raw,
+                )
+                continue
+            }
+            out += row
+        }
+        return out
+    }
+
+    private fun isAmountOnly(row: ParsedRow): Boolean {
+        if (row.amount == null) return false
+        if (row.kind != RowKind.HEADER && row.kind != RowKind.UNKNOWN) return false
+        return (row.body ?: return true).count { it.isLetter() } < 2
+    }
+
+    private fun canTakeAmount(row: ParsedRow): Boolean {
+        if (row.amount != null) return false
+        if (row.kind != RowKind.HEADER && row.kind != RowKind.UNKNOWN) return false
+        val body = row.body ?: return false
+        return body.count { it.isLetter() } >= 2
     }
 
     private fun kindFromKeywords(folded: String): RowKind? {
@@ -175,6 +219,20 @@ object RowGrammar {
     private fun contains(folded: String, needles: List<String>): Boolean = needles.any { folded.contains(it) }
 
     private fun money(raw: String): Double? = raw.replace(",", "").toDoubleOrNull()
+
+    /**
+     * Unit-price detail rows ("2.000@ 12.00/PCS", "*******") are annotations of the item above
+     * them, never a purchase. OCR often glues one onto the next printed row ("2.0008 12.00/PCS
+     * (5ชิ้น)*******184.00"), which used to turn the amount of the "Total" line into a 5th item
+     * and made the receipt fail to reconcile.
+     */
+    fun nameLooksLikeDetail(name: String): Boolean {
+        val folded = ThaiText.fold(name)
+        if (folded.contains("pcs")) return true
+        if (name.contains("***")) return true
+        if (name.contains('@')) return true
+        return false
+    }
 
     /** True when a row name hints at a modifier inside a row the grammar called an item. */
     fun nameSuggestsModifier(name: String): Boolean {

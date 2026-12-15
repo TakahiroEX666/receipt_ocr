@@ -56,6 +56,28 @@ class ReceiptVerifierTest {
     }
 
     @Test
+    fun `a multi line source line still verifies the item`() {
+        // The AI answer that was rejected: name, amount and unit price on three printed rows.
+        val receipt = Receipt(
+            merchant = "7-Eleven",
+            items = listOf(
+                ReceiptItem(
+                    name = "บิ๊กไอซ์ 1.4 กก",
+                    qty = 2.0,
+                    unitPrice = 12.0,
+                    amount = 24.0,
+                    sourceLine = "บิ๊กไอซ์ 1.4 กก\n24.00\n2.000@ 12.00/PCS",
+                ),
+            ),
+            total = 24.0,
+        )
+        val report = ReceiptVerifier.verify(receipt, listOf(line("บิ๊กไอซ์ 1.4 กก  24.00")))
+        assertTrue(report.available)
+        assertEquals(listOf("บิ๊กไอซ์ 1.4 กก"), report.verifiedItems)
+        assertTrue(report.unverified.isEmpty())
+    }
+
+    @Test
     fun `without printed lines verification is unavailable`() {
         val report = ReceiptVerifier.verify(Receipt(items = listOf(ReceiptItem("x", amount = 1.0))), emptyList())
         assertFalse(report.available)
